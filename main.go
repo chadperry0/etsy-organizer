@@ -4,7 +4,9 @@ import (
 	"encoding/csv"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // LocationCount stores a location and the number of orders sent there.
@@ -13,99 +15,48 @@ type LocationCount struct {
 	Count int
 }
 
+type Order struct {
+	OrderID string
+	City    string
+	State   string
+	Country string
+}
+
 func main() {
-	// Open the Etsy CSV file ------------------------------------
-	file, err := os.Open("EtsySoldOrders2026_noNames.csv")
+
+	csvFiles, err := findCSVFiles("imports")
 	if err != nil {
-		fmt.Println("Error opening file:", err)
+		fmt.Println("Error finding CSV files:", err)
 		return
 	}
-	defer file.Close()
+	fmt.Println("CSV files found:", csvFiles)
 
-	// Create a CSV reader ----------------------------------------
-	reader := csv.NewReader(file)
-
-	// Read all rows from the CSV ---------------------------------
-	records, err := reader.ReadAll()
-	if err != nil {
-		fmt.Println("Error reading CSV:", err)
-		return
-	}
-
-	// The first row contains the column headers -------------------
-	headers := records[0]
-
-	// Find the column numbers we need
-	orderIDColumn := findColumn(headers, "Order ID")
-	cityColumn := findColumn(headers, "Ship City")
-	stateColumn := findColumn(headers, "Ship State")
-	countryColumn := findColumn(headers, "Ship Country")
-
-	// Make sure all required columns were found
-	if orderIDColumn == -1 ||
-		cityColumn == -1 ||
-		stateColumn == -1 ||
-		countryColumn == -1 {
-		fmt.Println("Error: Could not find one or more required columns")
-		return
-	}
-
-	// Create maps to count orders by location
-	countryCounts := make(map[string]int)
-	stateCounts := make(map[string]int)
-	cityCounts := make(map[string]int)
-
-	// Keep track of Order IDs we have already processed
+	orders := []Order{}
 	seenOrders := make(map[string]bool)
-
-	// Create a nested map to organize orders by country, state, and city.
-	locationHierarchy := make(map[string]map[string]map[string]int)
-
-	// Keep track of the total number of unique orders
-	totalOrders := 0
-
-	// Process each order row
-	for _, record := range records[1:] {
-		orderID := record[orderIDColumn]
-
-		// If we have already processed this Order ID,
-		// skip this row.
-		if seenOrders[orderID] {
-			continue
+	for _, file := range csvFiles {
+		fileOrders, err := loadOrders(file)
+		if err != nil {
+			fmt.Println("Error loading", file, ":", err)
+			return
 		}
+		fmt.Printf("Loaded %d orders from %s\n", len(fileOrders), file)
+		for _, order := range fileOrders {
+			if seenOrders[order.OrderID] {
+				continue
+			}
 
-		// Mark this Order ID as processed
-		seenOrders[orderID] = true
-
-		// Get the shipping information
-		city := record[cityColumn]
-		state := record[stateColumn]
-		country := record[countryColumn]
-
-		// Increase the total unique order count
-		totalOrders++
-
-		// Count the order's location
-		countryCounts[country]++
-		stateCounts[state]++
-		cityCounts[city]++
-
-		// Create the country map if it doesn't exist
-		if locationHierarchy[country] == nil {
-			locationHierarchy[country] = make(map[string]map[string]int)
+			seenOrders[order.OrderID] = true
+			orders = append(orders, order)
 		}
-
-		// Create the state map if it doesn't exist
-		if locationHierarchy[country][state] == nil {
-			locationHierarchy[country][state] = make(map[string]int)
-		}
-
-		// Increase the order count for this city
-		locationHierarchy[country][state][city]++
 	}
+	countryCounts := countCountries(orders)
+	stateCounts := countStates(orders)
+	cityCounts := countCities(orders)
+	locationHierarchy := buildLocationHierarchy(orders)
 
 	// Print total unique orders
-	fmt.Println("\nTotal Unique Orders:", totalOrders)
+	fmt.Println("\nTotal Unique Orders:", len(orders))
+	fmt.Println("Orders Stored:", len(orders))
 
 	// Print country totals
 	fmt.Println("\nOrders by Country:")
@@ -122,6 +73,92 @@ func main() {
 	// Print hierarchical location totals
 	fmt.Println("\nOrders by Location Hierarchy:")
 	printLocationHierarchy(locationHierarchy)
+}
+
+func findCSVFiles(directory string) ([]string, error) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return nil, err
+	}
+	csvfiles := []string{}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(entry.Name(), ".csv") {
+			csvfiles = append(csvfiles, filepath.Join(directory, entry.Name()))
+		}
+	}
+	return csvfiles, nil
+}
+func loadOrders(filename string) ([]Order, error) {
+	// Open the Etsy CSV file ------------------------------------
+	file, err := os.Open(filename)
+	if err != nil {
+		fmt.Println("Error opening file:", err)
+		return nil, err
+	}
+	defer file.Close()
+
+	// Create a CSV reader ----------------------------------------
+	reader := csv.NewReader(file)
+	// Read all rows from the CSV ---------------------------------
+	records, err := reader.ReadAll()
+	if err != nil {
+		fmt.Println("Error reading CSV:", err)
+		return nil, err
+	}
+	// The first row contains the column headers -------------------
+	headers := records[0]
+	// Find the column numbers we need
+	orderIDColumn := findColumn(headers, "Order ID")
+	cityColumn := findColumn(headers, "Ship City")
+	stateColumn := findColumn(headers, "Ship State")
+	countryColumn := findColumn(headers, "Ship Country")
+	// Make sure all required columns were found
+	if orderIDColumn == -1 ||
+		cityColumn == -1 ||
+		stateColumn == -1 ||
+		countryColumn == -1 {
+		return nil, fmt.Errorf("could not find one or more required columns")
+	}
+	// Store all unique orders
+	orders := []Order{}
+	// Process each order row
+	for _, record := range records[1:] {
+		order := Order{
+			OrderID: strings.TrimSpace(record[orderIDColumn]),
+			City:    normalizeCity(record[cityColumn]),
+			State:   strings.TrimSpace(record[stateColumn]),
+			Country: strings.TrimSpace(record[countryColumn]),
+		}
+		orders = append(orders, order)
+	}
+	return orders, nil
+}
+
+func countCountries(orders []Order) map[string]int {
+	countries := make(map[string]int)
+	for _, order := range orders {
+		countries[order.Country]++
+	}
+	return countries
+}
+
+func countStates(orders []Order) map[string]int {
+	states := make(map[string]int)
+	for _, order := range orders {
+		states[order.State]++
+	}
+	return states
+}
+
+func countCities(orders []Order) map[string]int {
+	cities := make(map[string]int)
+	for _, order := range orders {
+		cities[order.City]++
+	}
+	return cities
 }
 
 // printSortedCounts sorts a map of locations by order count
@@ -150,6 +187,21 @@ func printSortedCounts(counts map[string]int) {
 	for _, location := range locationCounts {
 		fmt.Printf("%-30s %d\n", location.Name, location.Count)
 	}
+}
+
+func buildLocationHierarchy(orders []Order) map[string]map[string]map[string]int {
+	locationHierarchy := make(map[string]map[string]map[string]int)
+	for _, order := range orders {
+		// Create the country map if it doesn't exist
+		if locationHierarchy[order.Country] == nil {
+			locationHierarchy[order.Country] = make(map[string]map[string]int)
+		}
+		if locationHierarchy[order.Country][order.State] == nil {
+			locationHierarchy[order.Country][order.State] = make(map[string]int)
+		}
+		locationHierarchy[order.Country][order.State][order.City]++
+	}
+	return locationHierarchy
 }
 
 // printlocationHierarchy prints the shipping locations
@@ -182,7 +234,6 @@ func printLocationHierarchy(locationHierarchy map[string]map[string]map[string]i
 		if countryCounts[i].Count == countryCounts[j].Count {
 			return countryCounts[i].Name < countryCounts[j].Name
 		}
-
 		return countryCounts[i].Count > countryCounts[j].Count
 	})
 
@@ -257,6 +308,21 @@ func printLocationHierarchy(locationHierarchy map[string]map[string]map[string]i
 			}
 		}
 	}
+}
+
+func normalizeCity(city string) string {
+	// Convert to lowercase and trim whitespace
+	city = strings.TrimSpace(city)
+	city = strings.ToLower(city)
+	words := strings.Fields(city)
+
+	for i, word := range words {
+		// Capitalize the first letter of each word
+		if len(word) > 0 {
+			words[i] = strings.ToUpper(word[:1]) + word[1:]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // findColumn searches the headers for a specific column name
